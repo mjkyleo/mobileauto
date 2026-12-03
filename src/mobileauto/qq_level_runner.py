@@ -1,0 +1,335 @@
+"""QQ 等级加速 - 第一步：进入「额外活跃」任务列表。
+
+当前只实现入口导航，不做具体任务：
+  启动 QQ -> 点头像 -> 点等级页 -> 点「额外活跃」-> 停在任务列表并保存 OCR 结果。
+
+后续每个任务的实现方式不同，等入口稳定后再逐个补。
+"""
+
+import json
+import os
+import sys
+import time
+from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+for _stream in (sys.stdout, sys.stderr):
+    _reconfigure = getattr(_stream, "reconfigure", None)
+    if callable(_reconfigure):
+        _reconfigure(encoding="utf-8")
+
+from mobileauto.paths import RUNTIME_DIR, ensure_runtime_dirs
+
+ensure_runtime_dirs()
+
+APP_PACKAGE = os.environ.get("MOBILEAUTO_PACKAGE", "com.tencent.mobileqq")
+POLL = 0.5
+MAX_STEPS = int(os.environ.get("QQ_LEVEL_MAX_STEPS", "90"))
+TAP_GAP = 0.35
+LOG_FILE = os.path.join(RUNTIME_DIR, "qq_level_live.log")
+DEBUG_DIR = os.path.join(RUNTIME_DIR, "debug_clicks")
+REPORT_FILE = os.path.join(RUNTIME_DIR, "qq_level_extra_tasks.json")
+LINE = "=" * 58
+
+device = None
+engine = None
+screen_size = (1080, 1920)
+last_tap_time = 0.0
+state = "INIT"
+
+
+def _write(line):
+    print(line, flush=True)
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def log(msg):
+    _write(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}")
+
+
+def log_box(title, *lines):
+    _write("")
+    _write(LINE)
+    _write(f"  {title}")
+    for line in lines:
+        _write(f"  {line}")
+    _write(LINE)
+    _write("")
+
+
+def log_state(old, new, keywords=None):
+    kw = ", ".join((keywords or [])[:3])
+    _write(f"[{datetime.now().strftime('%H:%M:%S')}] 页面: {old} -> {new}" + (f"   [{kw}]" if kw else ""))
+
+
+def log_action(label, x=None, y=None):
+    pos = f" @({int(x)},{int(y)})" if x is not None else ""
+    log(f"  -> {label}{pos}")
+
+
+def log_detail(msg):
+    log(f"     {msg}")
+
+
+def log_result(ok, label, extra=""):
+    mark = "[OK]" if ok else "[FAIL]"
+    log(f"     {mark} {label}" + (f"  {extra}" if extra else ""))
+
+
+def ocr(img):
+    global engine
+    if engine is None:
+        from rapidocr_onnxruntime import RapidOCR
+        engine = RapidOCR()
+    import cv2
+
+    h, w = img.shape[:2]
+    scale = 1.0
+    work = img
+    if w > 960:
+        scale = 960.0 / w
+        work = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    result, _ = engine(work)
+    items = []
+    for row in result or []:
+        if not row or len(row) < 3:
+            continue
+        box, text, score = row[0], row[1], float(row[2])
+        pts = [(float(p[0]) / scale, float(p[1]) / scale) for p in box]
+        items.append({
+            "text": str(text),
+            "score": round(float(score), 3),
+            "cx": int(sum(p[0] for p in pts) / len(pts)),
+            "cy": int(sum(p[1] for p in pts) / len(pts)),
+        })
+    return items
+
+
+def has(items, keys, exclude=None):
+    for item in items:
+        text = item["text"]
+        if exclude and any(word in text for word in exclude):
+            continue
+        if any(key in text for key in keys):
+            return item
+    return None
+
+
+def has_all(items, groups):
+    return all(has(items, group) for group in groups)
+
+
+def brief(items):
+    keys = ["消息", "联系人", "动态", "等级", "QQ等级", "今日加速", "额外活跃",
+            "去完成", "去添加", "去打卡", "已完成"]
+    words = [item["text"] for item in items if any(key in item["text"] for key in keys)]
+    return words[:6]
+
+
+def tap(x, y, label=""):
+    global last_tap_time
+    now = time.time()
+    if now - last_tap_time < TAP_GAP:
+        return False
+    device.click(int(x), int(y))
+    last_tap_time = now
+    log_action(label, x, y)
+    return True
+
+
+def tap_item(item, label=""):
+    if not item:
+        return False
+    return tap(item["cx"], item["cy"], label or item["text"])
+
+
+def tap_ratio(rx, ry, label):
+    return tap(screen_size[0] * rx, screen_size[1] * ry, label)
+
+
+def save_debug(img, tag):
+    try:
+        import cv2
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+        cv2.imwrite(os.path.join(DEBUG_DIR, f"qq_level_{tag}_{int(time.time())}.png"), img)
+    except Exception:
+        pass
+
+
+def classify(items):
+    # 已进入额外活跃任务列表：同时出现顶部卡片和任务按钮
+    if has(items, ["额外活跃"]) and has(items, ["去完成", "去添加", "去打卡", "已完成"]):
+        return "EXTRA"
+    # QQ 等级详情页
+    if has(items, ["今日加速", "付费加倍", "日常活跃", "额外活跃"]):
+        return "LEVEL"
+    # 侧边抽屉：有等级入口但还没进详情页
+    if has(items, ["等级", "QQ等级"]) or has_all(items, [["个性装扮"], ["会员"]]):
+        return "DRAWER"
+    # QQ 主页
+    if has_all(items, [["消息"], ["联系人"]]) or has(items, ["QQ", "动态", "消息"]):
+        return "QQ_HOME"
+    return "UNKNOWN"
+
+
+def xpath_click(expressions, label):
+    """优先用控件属性点头像，避免依赖固定坐标。"""
+    for expression in expressions:
+        try:
+            node = device.xpath(expression)
+            if node.exists:
+                node.click()
+                log_action(f"{label}（XPath）")
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def click_avatar(items):
+    """点击 QQ 主页左上角头像，打开侧边抽屉。"""
+    hit = has(items, ["头像", "个人资料", "我的资料"])
+    if tap_item(hit, "点头像（OCR）"):
+        return True
+    if xpath_click([
+        '//*[@resource-id="com.tencent.mobileqq:id/head"]',
+        '//*[@content-desc contains("头像")]',
+        '//*[@text="头像"]',
+    ], "点头像"):
+        return True
+    # 实测兜底：QQ 主页头像通常在左上角
+    return tap_ratio(0.065, 0.055, "点头像（左上兜底）")
+
+
+def click_level(items):
+    """侧边抽屉里点击等级入口。"""
+    hit = has(items, ["QQ等级", "等级加速", "等级"])
+    if tap_item(hit, "点等级入口（OCR）"):
+        return True
+    if xpath_click([
+        '//*[@resource-id="com.tencent.mobileqq:id/level"]',
+        '//*[@text contains("等级")]',
+    ], "点等级入口"):
+        return True
+    return False
+
+
+def click_extra_active(items):
+    """等级详情页点击「额外活跃」卡片。"""
+    hit = has(items, ["额外活跃"])
+    if tap_item(hit, "点额外活跃（OCR）"):
+        return True
+    # 卡片有时在屏幕偏下，兜底点右侧蓝色卡片区域
+    return tap_ratio(0.86, 0.22, "点额外活跃（位置兜底）")
+
+
+def scroll_down_once():
+    device.swipe(screen_size[0] // 2, int(screen_size[1] * 0.72),
+                 screen_size[0] // 2, int(screen_size[1] * 0.35), 0.4)
+    log_action("向下滑动查找额外活跃")
+
+
+def write_report(items):
+    report = {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "status": "reached_extra_active",
+        "app": APP_PACKAGE,
+        "ocr": items,
+    }
+    try:
+        with open(REPORT_FILE, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+        log_detail(f"任务列表已保存：{REPORT_FILE}")
+    except Exception as e:
+        log_detail(f"报告保存失败：{e}")
+
+
+def main():
+    global device, state, screen_size
+
+    try:
+        with open(LOG_FILE, "w", encoding="utf-8") as f:
+            f.write("")
+    except Exception:
+        pass
+
+    log_box(
+        "QQ 等级加速 - 进入额外活跃",
+        "当前只做入口导航：启动QQ -> 头像 -> 等级 -> 额外活跃",
+        f"App：{APP_PACKAGE}   Ctrl+C 停止",
+    )
+
+    import uiautomator2 as u2
+
+    log("连接设备...")
+    address = os.environ.get("MOBILEAUTO_ADDRESS") or os.environ.get("ATX_AGENT_URL") or ""
+    device = u2.connect(address) if address else u2.connect()
+    screen_size = device.screen_size()
+    log(f"屏幕尺寸：{screen_size}")
+
+    log(f"启动 {APP_PACKAGE}...")
+    try:
+        device.app_start(APP_PACKAGE)
+    except Exception as e:
+        log_detail(f"app_start 失败，继续尝试：{e}")
+    time.sleep(3.0)
+
+    no_progress = 0
+    for step in range(MAX_STEPS):
+        try:
+            screen = device.screenshot(format="opencv")
+            if screen is None:
+                time.sleep(POLL)
+                continue
+            items = ocr(screen)
+            new_state = classify(items)
+            if new_state != state:
+                log_state(state, new_state, brief(items))
+                state = new_state
+                no_progress = 0
+                save_debug(screen, new_state)
+            else:
+                no_progress += 1
+
+            if state == "QQ_HOME":
+                click_avatar(items)
+            elif state == "DRAWER":
+                if not click_level(items):
+                    no_progress += 1
+            elif state == "LEVEL":
+                if click_extra_active(items):
+                    time.sleep(1.0)
+                elif no_progress % 4 == 0:
+                    scroll_down_once()
+            elif state == "EXTRA":
+                log_box(
+                    "已进入额外活跃任务列表",
+                    f"识别到 {len(items)} 条文字",
+                    REPORT_FILE,
+                )
+                write_report(items)
+                return
+
+            if no_progress >= 18:
+                log_detail("长时间没有推进，按返回键重试")
+                device.press("back")
+                no_progress = 0
+
+            time.sleep(POLL)
+        except KeyboardInterrupt:
+            log("已停止")
+            break
+        except Exception as e:
+            log(f"错误：{e}")
+            time.sleep(1.0)
+
+    log_box("未进入额外活跃页面", f"共尝试 {MAX_STEPS} 步，日志：{LOG_FILE}")
+
+
+if __name__ == "__main__":
+    main()
