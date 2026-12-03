@@ -4,6 +4,26 @@
   启动 QQ -> 点头像 -> 点等级页 -> 点「额外活跃」-> 停在任务列表并保存 OCR 结果。
 
 后续每个任务的实现方式不同，等入口稳定后再逐个补。
+
+已记录的等级加速规则：
+  每日提升的等级天数 = 基础活跃天数 × 付费加速倍数 + 额外活跃天数。
+
+  基础活跃天数：
+    - QQ电脑版当天累计登录满 2 小时：+0.5 天
+    - QQ手机版当天连续登录满 6 小时：+1 天
+    - 当天在线时长计算区间：00:00-23:59
+
+  额外活跃天数：
+    - 做任务可获得额外活跃天数。
+    - 每个人的任务列表每日只刷新一次，每日 0 点更新当天任务列表。
+    - 在 00:00-23:59 内完成任务，对应活跃天数才会计入当日加速天数。
+    - 完成等级任务后，必须回到等级页面触发加速，才算加速成功。
+
+  暂停加速说明：
+    - 账号被平台冻结时，冻结期内 QQ 等级成长全面暂停，等级加速任务、
+      等级加速包等成长相关道具和特权均不生效。
+    - 账号恢复正常后，从次日起重新开始等级成长；冻结期内应成长的等级、
+      等级加速特权等不会恢复。
 """
 
 import json
@@ -31,7 +51,29 @@ TAP_GAP = 0.35
 LOG_FILE = os.path.join(RUNTIME_DIR, "qq_level_live.log")
 DEBUG_DIR = os.path.join(RUNTIME_DIR, "debug_clicks")
 REPORT_FILE = os.path.join(RUNTIME_DIR, "qq_level_extra_tasks.json")
+RULES_FILE = os.path.join(RUNTIME_DIR, "qq_level_rules.json")
 LINE = "=" * 58
+
+QQ_LEVEL_RULES = {
+    "formula": "每日提升的等级天数 = 基础活跃天数 × 付费加速倍数 + 额外活跃天数",
+    "basic_active_days": [
+        {"task": "QQ电脑版当天累计登录满2小时", "days": 0.5},
+        {"task": "QQ手机版当天连续登录满6小时", "days": 1.0},
+    ],
+    "time_window": "00:00-23:59",
+    "extra_active": [
+        "做任务可获得额外活跃天数",
+        "任务列表每日只刷新一次，每日0点更新当天任务列表",
+        "在00:00-23:59内完成任务，对应天数才计入当日加速天数",
+        "完成等级任务后需回到等级页面触发加速，方可加速成功",
+    ],
+    "pause": [
+        "账号被平台冻结时，冻结期内QQ等级成长全面暂停",
+        "冻结期内等级加速任务、等级加速包等成长相关道具和特权均不生效",
+        "账号恢复正常后从次日起重新恢复等级成长",
+        "冻结期间应成长的等级、等级加速特权等不会恢复",
+    ],
+}
 
 device: Any = None
 engine: Any = None
@@ -241,12 +283,40 @@ def scroll_down_once():
     log_action("向下滑动查找额外活跃")
 
 
+def return_to_level_page(max_steps=12):
+    """完成单个任务后调用：逐层返回到等级页，触发加速。"""
+    for _ in range(max_steps):
+        if device is None:
+            return False
+        screen = device.screenshot(format="opencv")
+        if screen is not None:
+            items = ocr(screen)
+            if classify(items) in ("LEVEL", "EXTRA"):
+                log_result(True, "回到等级页面，触发加速")
+                return True
+        device.press("back")
+        time.sleep(0.6)
+    log_result(False, "回到等级页面失败")
+    return False
+
+
+def write_rules():
+    try:
+        with open(RULES_FILE, "w", encoding="utf-8") as f:
+            json.dump(QQ_LEVEL_RULES, f, ensure_ascii=False, indent=2)
+        log_detail(f"规则已保存：{RULES_FILE}")
+    except Exception as e:
+        log_detail(f"规则保存失败：{e}")
+
+
 def write_report(items):
     report = {
         "time": datetime.now().isoformat(timespec="seconds"),
         "status": "reached_extra_active",
         "app": APP_PACKAGE,
         "ocr": items,
+        "rule_file": RULES_FILE,
+        "reminder": "完成等级任务后需回到等级页面触发加速",
     }
     try:
         with open(REPORT_FILE, "w", encoding="utf-8") as f:
@@ -270,6 +340,8 @@ def main():
         "当前只做入口导航：启动QQ -> 头像 -> 等级 -> 额外活跃",
         f"App：{APP_PACKAGE}   Ctrl+C 停止",
     )
+    write_rules()
+    log_detail("关键规则：完成等级任务后必须回到等级页触发加速")
 
     import uiautomator2 as u2
 
