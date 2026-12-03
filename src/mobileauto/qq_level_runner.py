@@ -167,9 +167,23 @@ def has_all(items, groups):
     return all(has(items, group) for group in groups)
 
 
+def has_in_band(items, keys, y1, y2, exclude=None):
+    """只在屏幕纵向区间内找 OCR 项，避免点到同名的其他区域。"""
+    h = screen_size[1]
+    for item in items:
+        text = item["text"]
+        if exclude and any(word in text for word in exclude):
+            continue
+        if not (h * y1 <= item["cy"] <= h * y2):
+            continue
+        if any(key in text for key in keys):
+            return item
+    return None
+
+
 def brief(items):
-    keys = ["消息", "联系人", "动态", "等级", "QQ等级", "今日加速", "额外活跃",
-            "去完成", "去添加", "去打卡", "已完成"]
+    keys = ["消息", "联系人", "动态", "头像", "相册", "会员中心", "资料完成度",
+            "我的等级", "今日加速", "额外活跃", "去完成", "去添加", "去打卡", "已完成"]
     words = [item["text"] for item in items if any(key in item["text"] for key in keys)]
     return words[:6]
 
@@ -210,13 +224,16 @@ def classify(items):
     # 已进入额外活跃任务列表：同时出现顶部卡片和任务按钮
     if has(items, ["额外活跃"]) and has(items, ["去完成", "去添加", "去打卡", "已完成"]):
         return "EXTRA"
-    # QQ 等级详情页
-    if has(items, ["今日加速", "付费加倍", "日常活跃", "额外活跃"]):
+    # 账号信息/等级页：我的等级、今日加速、额外活跃
+    if has(items, ["账号信息", "我的等级", "今日加速", "去加速", "付费加倍", "日常活跃", "额外活跃"]):
         return "LEVEL"
-    # 侧边抽屉：有等级入口但还没进详情页
-    if has(items, ["等级", "QQ等级"]) or has_all(items, [["个性装扮"], ["会员"]]):
+    # 个人资料页：有资料完成度、QQ空间、我的游戏、个性名片
+    if has(items, ["资料完成度", "QQ空间", "我的游戏", "个性名片", "编辑资料"]):
+        return "PROFILE"
+    # 个人页/侧边抽屉：相册、收藏、文件、会员中心、个性装扮
+    if has(items, ["相册", "收藏", "文件", "钱包", "会员中心", "个性装扮"]):
         return "DRAWER"
-    # QQ 主页
+    # QQ 主页：底部消息/联系人/动态导航
     if has_all(items, [["消息"], ["联系人"]]) or has(items, ["QQ", "动态", "消息"]):
         return "QQ_HOME"
     return "UNKNOWN"
@@ -239,7 +256,7 @@ def xpath_click(expressions, label):
 
 
 def click_avatar(items):
-    """点击 QQ 主页左上角头像，打开侧边抽屉。"""
+    """QQ 消息页左上角头像；失败则从左边缘右滑进入个人页。"""
     hit = has(items, ["头像", "个人资料", "我的资料"])
     if tap_item(hit, "点头像（OCR）"):
         return True
@@ -249,30 +266,51 @@ def click_avatar(items):
         '//*[@text="头像"]',
     ], "点头像"):
         return True
-    # 实测兜底：QQ 主页头像通常在左上角
-    return tap_ratio(0.065, 0.055, "点头像（左上兜底）")
-
-
-def click_level(items):
-    """侧边抽屉里点击等级入口。"""
-    hit = has(items, ["QQ等级", "等级加速", "等级"])
-    if tap_item(hit, "点等级入口（OCR）"):
+    if tap_ratio(0.10, 0.085, "点头像（左上兜底）"):
         return True
+    if device is None:
+        return False
+    device.swipe(int(screen_size[0] * 0.02), int(screen_size[1] * 0.5),
+                 int(screen_size[0] * 0.78), int(screen_size[1] * 0.5), 0.35)
+    log_action("右滑进入个人页")
+    return True
+
+
+def click_profile_card(items):
+    """个人页点头像/昵称整块卡片，避开「编辑个签」那一行。"""
+    hit = has_in_band(items, ["切换账号", "DearHunger", "编辑个签"], 0.22, 0.31,
+                      exclude=["编辑个签", "展示我的独特态度"])
+    if hit:
+        # 点卡片左侧头像区域，而不是签名输入框
+        return tap(screen_size[0] * 0.15, screen_size[1] * 0.25, "点个人资料卡片")
+    if xpath_click([
+        '//*[@resource-id="com.tencent.mobileqq:id/profile_card"]',
+        '//*[@content-desc contains("头像")]',
+    ], "点个人资料卡片"):
+        return True
+    return tap_ratio(0.15, 0.25, "点个人资料卡片（位置兜底）")
+
+
+def click_profile_level_row(items):
+    """资料页点徽章/等级整行，进入账号信息页。"""
+    hit = has_in_band(items, ["VIP", "SVIP", "Lv", "等级", "730"], 0.42, 0.55)
+    if hit:
+        return tap_item(hit, "点等级徽章行")
     if xpath_click([
         '//*[@resource-id="com.tencent.mobileqq:id/level"]',
+        '//*[@content-desc contains("等级")]',
         '//*[@text contains("等级")]',
-    ], "点等级入口"):
+    ], "点等级徽章行"):
         return True
-    return False
+    return tap_ratio(0.50, 0.48, "点等级徽章行（位置兜底）")
 
 
 def click_extra_active(items):
-    """等级详情页点击「额外活跃」卡片。"""
-    hit = has(items, ["额外活跃"])
+    """账号信息页点击「额外活跃」卡片。"""
+    hit = has_in_band(items, ["额外活跃"], 0.60, 0.95)
     if tap_item(hit, "点额外活跃（OCR）"):
         return True
-    # 卡片有时在屏幕偏下，兜底点右侧蓝色卡片区域
-    return tap_ratio(0.86, 0.22, "点额外活跃（位置兜底）")
+    return tap_ratio(0.84, 0.80, "点额外活跃（位置兜底）")
 
 
 def scroll_down_once():
@@ -309,10 +347,10 @@ def write_rules():
         log_detail(f"规则保存失败：{e}")
 
 
-def write_report(items):
+def write_report(items, status="reached_extra_active"):
     report = {
         "time": datetime.now().isoformat(timespec="seconds"),
-        "status": "reached_extra_active",
+        "status": status,
         "app": APP_PACKAGE,
         "ocr": items,
         "rule_file": RULES_FILE,
@@ -362,6 +400,7 @@ def main():
     time.sleep(3.0)
 
     no_progress = 0
+    account_reported = False
     for step in range(MAX_STEPS):
         try:
             screen = device.screenshot(format="opencv")
@@ -387,12 +426,19 @@ def main():
             if state == "QQ_HOME":
                 click_avatar(items)
             elif state == "DRAWER":
-                if not click_level(items):
+                if not click_profile_card(items):
+                    no_progress += 1
+            elif state == "PROFILE":
+                if not click_profile_level_row(items):
                     no_progress += 1
             elif state == "LEVEL":
+                if not account_reported:
+                    write_report(items, "reached_account_info")
+                    log_detail("已进入账号信息页，继续点击「额外活跃」")
+                    account_reported = True
                 if click_extra_active(items):
                     time.sleep(1.0)
-                elif no_progress % 4 == 0:
+                elif no_progress >= 6 and no_progress % 4 == 0:
                     scroll_down_once()
             elif state == "EXTRA":
                 log_box(
