@@ -52,6 +52,7 @@ LOG_FILE = os.path.join(RUNTIME_DIR, "qq_level_live.log")
 DEBUG_DIR = os.path.join(RUNTIME_DIR, "debug_clicks")
 REPORT_FILE = os.path.join(RUNTIME_DIR, "qq_level_extra_tasks.json")
 RULES_FILE = os.path.join(RUNTIME_DIR, "qq_level_rules.json")
+FREE_TASKS_FILE = os.path.join(RUNTIME_DIR, "qq_level_free_tasks.json")
 LINE = "=" * 58
 
 QQ_LEVEL_RULES = {
@@ -73,7 +74,20 @@ QQ_LEVEL_RULES = {
         "账号恢复正常后从次日起重新恢复等级成长",
         "冻结期间应成长的等级、等级加速特权等不会恢复",
     ],
+    "free_task_note": "以下是免费任务目标；额外活跃当天显示上限为0.5天，任务完成后仍需回到等级页触发加速",
 }
+
+FREE_EXTRA_TASKS = [
+    {"key": "publish_qzone_post", "name": "发布一条空间说说", "reward": "+0.5天", "button": "去完成", "kind": "free", "status": "todo"},
+    {"key": "daily_sign_in", "name": "去日签打卡一次卡", "reward": "+0.5天", "button": "去打卡", "kind": "free", "status": "todo"},
+    {"key": "read_free_novel", "name": "去看免费小说", "reward": "看3分钟增加0.5天", "button": "去完成", "kind": "free", "status": "todo"},
+    {"key": "login_qfarm", "name": "每日登录QQ经典农场", "reward": "+0.5天", "button": "去完成", "kind": "free", "status": "todo"},
+    {"key": "get_vip_coupon", "name": "去QQ会员福利社领福利券", "reward": "+0.5天", "button": "去完成", "kind": "free", "status": "todo"},
+    {"key": "video_task", "name": "完成视频任务获得加速时长", "reward": "+0.5天", "button": "去完成", "kind": "free", "status": "todo"},
+    {"key": "try_mini_game", "name": "体验任一款小游戏15s", "reward": "+0.5天", "button": "去完成", "kind": "free", "status": "todo"},
+    {"key": "browse_qzone_feeds", "name": "浏览十条空间好友动态", "reward": "+0.5天", "button": "去完成", "kind": "free", "status": "todo"},
+    {"key": "listen_music_coins", "name": "听歌领金币兑换加速", "reward": "+0.5天", "button": "去完成", "kind": "free", "status": "todo"},
+]
 
 device: Any = None
 engine: Any = None
@@ -340,9 +354,18 @@ def return_to_level_page(max_steps=12):
 
 def write_rules():
     try:
+        payload: dict[str, Any] = dict(QQ_LEVEL_RULES)
+        payload["free_extra_tasks"] = FREE_EXTRA_TASKS
         with open(RULES_FILE, "w", encoding="utf-8") as f:
-            json.dump(QQ_LEVEL_RULES, f, ensure_ascii=False, indent=2)
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        with open(FREE_TASKS_FILE, "w", encoding="utf-8") as f:
+            json.dump({
+                "time": datetime.now().isoformat(timespec="seconds"),
+                "note": QQ_LEVEL_RULES["free_task_note"],
+                "tasks": FREE_EXTRA_TASKS,
+            }, f, ensure_ascii=False, indent=2)
         log_detail(f"规则已保存：{RULES_FILE}")
+        log_detail(f"免费任务目标已保存：{FREE_TASKS_FILE}（{len(FREE_EXTRA_TASKS)} 项）")
     except Exception as e:
         log_detail(f"规则保存失败：{e}")
 
