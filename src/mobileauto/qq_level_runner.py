@@ -11,6 +11,7 @@ import os
 import sys
 import time
 from datetime import datetime
+from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -32,8 +33,8 @@ DEBUG_DIR = os.path.join(RUNTIME_DIR, "debug_clicks")
 REPORT_FILE = os.path.join(RUNTIME_DIR, "qq_level_extra_tasks.json")
 LINE = "=" * 58
 
-device = None
-engine = None
+device: Any = None
+engine: Any = None
 screen_size = (1080, 1920)
 last_tap_time = 0.0
 state = "INIT"
@@ -68,7 +69,7 @@ def log_state(old, new, keywords=None):
 
 
 def log_action(label, x=None, y=None):
-    pos = f" @({int(x)},{int(y)})" if x is not None else ""
+    pos = f" @({int(x)},{int(y)})" if x is not None and y is not None else ""
     log(f"  -> {label}{pos}")
 
 
@@ -133,6 +134,8 @@ def brief(items):
 
 def tap(x, y, label=""):
     global last_tap_time
+    if device is None:
+        return False
     now = time.time()
     if now - last_tap_time < TAP_GAP:
         return False
@@ -179,6 +182,8 @@ def classify(items):
 
 def xpath_click(expressions, label):
     """优先用控件属性点头像，避免依赖固定坐标。"""
+    if device is None:
+        return False
     for expression in expressions:
         try:
             node = device.xpath(expression)
@@ -229,6 +234,8 @@ def click_extra_active(items):
 
 
 def scroll_down_once():
+    if device is None:
+        return
     device.swipe(screen_size[0] // 2, int(screen_size[1] * 0.72),
                  screen_size[0] // 2, int(screen_size[1] * 0.35), 0.4)
     log_action("向下滑动查找额外活跃")
@@ -269,8 +276,11 @@ def main():
     log("连接设备...")
     address = os.environ.get("MOBILEAUTO_ADDRESS") or os.environ.get("ATX_AGENT_URL") or ""
     device = u2.connect(address) if address else u2.connect()
-    screen_size = device.screen_size()
-    log(f"屏幕尺寸：{screen_size}")
+    try:
+        screen_size = tuple(device.window_size())
+    except Exception:
+        screen_size = (1080, 1920)
+    log(f"屏幕尺寸：{screen_size}（运行时以截图尺寸为准）")
 
     log(f"启动 {APP_PACKAGE}...")
     try:
@@ -286,6 +296,12 @@ def main():
             if screen is None:
                 time.sleep(POLL)
                 continue
+            import numpy as np
+
+            h, w = np.asarray(screen).shape[:2]
+            if (w, h) != screen_size:
+                screen_size = (w, h)
+                log_detail(f"截图尺寸：{screen_size}")
             items = ocr(screen)
             new_state = classify(items)
             if new_state != state:
